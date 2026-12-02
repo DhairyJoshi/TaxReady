@@ -1,7 +1,9 @@
-# Environment variables (keep .env.example tracked)
+# Environment variables & private keys (keep .env.example tracked)
 .env
 .env.local
 .env.*.local
+*.pem
+*.key
 
 # Python & Django
 __pycache__/
@@ -17,7 +19,6 @@ db.sqlite3
 db.sqlite3-journal
 staticfiles/
 media/
-*.log
 
 # Node & Frontend (Vite / TypeScript / Vitest)
 node_modules/
