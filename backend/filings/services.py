@@ -1,8 +1,10 @@
 import logging
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, Q, QuerySet
@@ -13,7 +15,13 @@ from common.exceptions import (
     InvalidStatusTransitionError,
     UnauthorizedCaseAccessError,
 )
-from filings.models import AuditActivityLog, FilingCase, FilingLineItem
+from filings.models import (
+    AuditActivityLog,
+    FilingCase,
+    FilingComment,
+    FilingDocument,
+    FilingLineItem,
+)
 from filings.state_machine import (
     CLIENT_EDITABLE_STATUSES,
     recalculate_case_estimated_tax,
@@ -110,7 +118,12 @@ def get_authorized_case(case_id: str, user: Any, *, for_update: bool = False) ->
     if for_update:
         qs = qs.select_for_update()
     else:
-        qs = qs.select_related("client", "preparer")
+        qs = qs.select_related("client", "preparer").prefetch_related(
+            "line_items",
+            "audit_logs__actor",
+            "documents__uploaded_by",
+            "comments__author",
+        )
 
     case = qs.filter(id=parsed_id).first()
     if case is None:
@@ -341,3 +354,226 @@ def transition_filing_status(
     )
     _schedule_commit_effects(case, "STATUS_CHANGED", user, previous_status, target_status)
     return case
+
+
+ALLOWED_DOCUMENT_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".csv"}
+
+
+def _validate_and_classify_document(uploaded_file: Any) -> tuple[str, str, int]:
+    """Validate uploaded filename extension, size limit, and magic-byte header using stdlib only."""
+    raw_name = Path(getattr(uploaded_file, "name", "") or "").name.strip()
+    ext = Path(raw_name).suffix.lower()
+    if not raw_name or ext not in ALLOWED_DOCUMENT_EXTENSIONS:
+        raise DomainValidationError(
+            "Unsupported file type. Allowed formats: PDF, PNG, JPG, and CSV.",
+            details={"file": ["Only PDF, PNG, JPG, JPEG, or CSV files are allowed."]},
+        )
+
+    max_bytes = getattr(settings, "MAX_DOCUMENT_UPLOAD_BYTES", 10 * 1024 * 1024)
+    size = int(getattr(uploaded_file, "size", 0) or 0)
+    if size <= 0:
+        raise DomainValidationError(
+            "Uploaded document is empty.",
+            details={"file": ["File must not be empty."]},
+        )
+    if size > max_bytes:
+        raise DomainValidationError(
+            "Uploaded document exceeds the 10 MB size limit.",
+            details={"file": ["Maximum allowed document size is 10 MB."]},
+        )
+
+    uploaded_file.seek(0)
+    head = uploaded_file.read(4096)
+    uploaded_file.seek(0)
+
+    if ext == ".pdf":
+        if not head.startswith(b"%PDF-"):
+            raise DomainValidationError(
+                "Invalid PDF document signature.",
+                details={"file": ["File content does not match PDF signature."]},
+            )
+        content_type = "application/pdf"
+    elif ext == ".png":
+        if not head.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise DomainValidationError(
+                "Invalid PNG image signature.",
+                details={"file": ["File content does not match PNG signature."]},
+            )
+        content_type = "image/png"
+    elif ext in {".jpg", ".jpeg"}:
+        if not head.startswith(b"\xff\xd8\xff"):
+            raise DomainValidationError(
+                "Invalid JPEG image signature.",
+                details={"file": ["File content does not match JPEG signature."]},
+            )
+        content_type = "image/jpeg"
+    else:
+        raw_csv = uploaded_file.read()
+        uploaded_file.seek(0)
+        lowered_start = raw_csv[:64].lstrip().lower()
+        if (
+            b"\x00" in raw_csv
+            or lowered_start.startswith((b"<html", b"<!doctype", b"<script", b"mz", b"%pdf-", b"\x89png", b"\xff\xd8\xff"))
+        ):
+            raise DomainValidationError(
+                "Invalid CSV file contents.",
+                details={"file": ["CSV upload appears corrupt or binary."]},
+            )
+        try:
+            raw_csv.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise DomainValidationError(
+                "CSV files must be UTF-8 encoded.",
+                details={"file": ["File is not valid UTF-8 text."]},
+            ) from exc
+        content_type = "text/csv"
+
+    return raw_name[:255], content_type, size
+
+
+def list_filing_documents(*, case_id: str, user: Any) -> list[FilingDocument]:
+    case = get_authorized_case(case_id, user)
+    return list(case.documents.all())
+
+
+def get_authorized_document(*, case_id: str, doc_id: str, user: Any) -> tuple[FilingCase, FilingDocument]:
+    case = get_authorized_case(case_id, user)
+    parsed_doc_id = _parse_uuid(doc_id, "Document")
+    doc = (
+        FilingDocument.objects.select_related("uploaded_by", "filing_case")
+        .filter(id=parsed_doc_id, filing_case=case)
+        .first()
+    )
+    if doc is None:
+        raise CaseNotFoundError("Document not found.")
+    return case, doc
+
+
+@transaction.atomic
+def upload_filing_document(
+    *,
+    case_id: str,
+    user: Any,
+    uploaded_file: Any,
+    line_item_id: str | None = None,
+) -> FilingDocument:
+    case = get_authorized_case(case_id, user, for_update=True)
+    _assert_case_editable_for_items(case, user)
+
+    line_item: FilingLineItem | None = None
+    if line_item_id:
+        parsed_item_id = _parse_uuid(str(line_item_id), "Line item")
+        line_item = FilingLineItem.objects.filter(id=parsed_item_id, filing_case=case).first()
+        if line_item is None:
+            raise DomainValidationError(
+                "Selected line item does not belong to this filing case.",
+                details={"line_item_id": ["Line item not found on this filing case."]},
+            )
+
+    original_name, content_type, file_size = _validate_and_classify_document(uploaded_file)
+
+    doc = FilingDocument.objects.create(
+        filing_case=case,
+        line_item=line_item,
+        uploaded_by=user,
+        file=uploaded_file,
+        original_name=original_name,
+        content_type=content_type,
+        file_size=file_size,
+    )
+    case.save(update_fields=["updated_at"])
+    AuditActivityLog.objects.create(
+        filing_case=case,
+        actor=user,
+        action="DOCUMENT_UPLOADED",
+        previous_status=case.status,
+        new_status=case.status,
+    )
+    _schedule_commit_effects(case, "DOCUMENT_UPDATED", user, case.status, case.status)
+    return FilingDocument.objects.select_related("uploaded_by").get(id=doc.id)
+
+
+@transaction.atomic
+def delete_filing_document(*, case_id: str, doc_id: str, user: Any) -> FilingCase:
+    case = get_authorized_case(case_id, user, for_update=True)
+    _assert_case_editable_for_items(case, user)
+
+    parsed_doc_id = _parse_uuid(doc_id, "Document")
+    doc = FilingDocument.objects.filter(id=parsed_doc_id, filing_case=case).first()
+    if doc is None:
+        raise CaseNotFoundError("Document not found.")
+
+    storage = doc.file.storage
+    file_name = doc.file.name
+    doc.delete()
+    case.save(update_fields=["updated_at"])
+    AuditActivityLog.objects.create(
+        filing_case=case,
+        actor=user,
+        action="DOCUMENT_DELETED",
+        previous_status=case.status,
+        new_status=case.status,
+    )
+    _schedule_commit_effects(case, "DOCUMENT_UPDATED", user, case.status, case.status)
+    if file_name:
+        transaction.on_commit(lambda s=storage, fn=file_name: s.delete(fn))
+    return case
+
+
+def list_filing_comments(*, case_id: str, user: Any) -> list[FilingComment]:
+    case = get_authorized_case(case_id, user)
+    return list(case.comments.all())
+
+
+@transaction.atomic
+def add_filing_comment(*, case_id: str, user: Any, body: str) -> FilingComment:
+    case = get_authorized_case(case_id, user, for_update=True)
+    if case.status == FilingCase.Status.FILED:
+        raise InvalidStatusTransitionError("Filed cases are locked and comments cannot be added.")
+
+    cleaned_body = (body or "").strip()
+    if not cleaned_body:
+        raise DomainValidationError(
+            "Comment message cannot be blank.",
+            details={"body": ["Please enter a comment message."]},
+        )
+
+    comment = FilingComment.objects.create(
+        filing_case=case,
+        author=user,
+        body=cleaned_body,
+    )
+    case.save(update_fields=["updated_at"])
+    AuditActivityLog.objects.create(
+        filing_case=case,
+        actor=user,
+        action="COMMENT_ADDED",
+        previous_status=case.status,
+        new_status=case.status,
+    )
+    _schedule_commit_effects(case, "COMMENT_ADDED", user, case.status, case.status)
+    return FilingComment.objects.select_related("author").get(id=comment.id)
+
+
+@transaction.atomic
+def bulk_verify_line_items(*, case_id: str, user: Any) -> tuple[FilingCase, int, list[FilingLineItem]]:
+    if user.role != User.Role.PREPARER:
+        raise UnauthorizedCaseAccessError("Only preparers can bulk-verify line items.")
+
+    case = get_authorized_case(case_id, user, for_update=True)
+    _assert_case_editable_for_items(case, user)
+
+    updated_count = case.line_items.filter(is_verified=False).update(is_verified=True)
+    if updated_count > 0:
+        case.save(update_fields=["updated_at"])
+        AuditActivityLog.objects.create(
+            filing_case=case,
+            actor=user,
+            action="LINE_ITEMS_BULK_VERIFIED",
+            previous_status=case.status,
+            new_status=case.status,
+        )
+        _schedule_commit_effects(case, "LINE_ITEM_VERIFIED", user, case.status, case.status)
+
+    items = list(case.line_items.all().order_by("created_at"))
+    return case, updated_count, items

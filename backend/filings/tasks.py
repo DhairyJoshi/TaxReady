@@ -81,4 +81,4 @@ def send_batch_reminders_task(preparer_id: str) -> dict[str, int]:
             }
         )
     )
-    return {"dispatched_count": len(cases)}
+    return {"dispatched_count": len(cases), "preparer_id": str(preparer_id)}

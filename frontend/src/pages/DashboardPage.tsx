@@ -15,6 +15,7 @@ import type { RootState } from "../store";
 import {
   useGetDashboardMetricsQuery,
   useGetFilingsQuery,
+  useGetReminderTaskStatusQuery,
   useSendBatchRemindersMutation,
 } from "../store/api/filingsApi";
 import { pushToast } from "../store/notificationsSlice";
@@ -48,6 +49,8 @@ export function DashboardPage() {
   const [debouncedSearch, setDebouncedSearch] = useState(urlSearch);
   const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
+  const [reminderTaskId, setReminderTaskId] = useState<string | null>(null);
+  const [pollingReminders, setPollingReminders] = useState(false);
 
   useEffect(() => {
     setStatusFilter(urlStatus);
@@ -102,10 +105,22 @@ export function DashboardPage() {
   } = useGetFilingsQuery(queryArgs);
 
   const [sendBatchReminders, { isLoading: sendingReminders }] = useSendBatchRemindersMutation();
+  const { data: reminderTaskStatus } = useGetReminderTaskStatusQuery(reminderTaskId ?? "", {
+    skip: !reminderTaskId || !isPreparer,
+    pollingInterval: pollingReminders ? 2000 : 0,
+  });
+
+  useEffect(() => {
+    if (reminderTaskStatus?.state === "SUCCESS" || reminderTaskStatus?.state === "FAILURE") {
+      setPollingReminders(false);
+    }
+  }, [reminderTaskStatus?.state]);
 
   const handleSendReminders = async () => {
     try {
       const res = await sendBatchReminders().unwrap();
+      setReminderTaskId(res.task_id);
+      setPollingReminders(true);
       dispatch(
         pushToast({
           type: "success",
@@ -234,6 +249,24 @@ export function DashboardPage() {
               <BellRing className="h-4 w-4 text-accent" aria-hidden="true" />
               {sendingReminders ? "Queueing..." : "Send batch reminders"}
             </button>
+            {reminderTaskId && (
+              <span
+                role="status"
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                  reminderTaskStatus?.state === "SUCCESS"
+                    ? "border-success-border bg-success-bg text-success-text"
+                    : reminderTaskStatus?.state === "FAILURE"
+                      ? "border-danger-border bg-danger-bg text-danger-text"
+                      : "border-accent-border bg-accent-subtle text-accent"
+                }`}
+              >
+                {reminderTaskStatus?.state === "SUCCESS"
+                  ? `Reminders sent (${reminderTaskStatus.result?.dispatched_count ?? 0})`
+                  : reminderTaskStatus?.state === "FAILURE"
+                    ? "Reminder batch failed"
+                    : "Reminder batch running..."}
+              </span>
+            )}
           </div>
         )}
       </div>

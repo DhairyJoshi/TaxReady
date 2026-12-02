@@ -1,7 +1,15 @@
-import { ArrowLeft, Mail, Radio, Shield, User } from "lucide-react";
-import { useSelector } from "react-redux";
+import { ArrowLeft, KeyRound, Mail, Radio, Save, Shield, User } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
+import { ErrorBanner } from "../components/ui/ErrorBanner";
 import type { RootState } from "../store";
+import {
+  useChangePasswordMutation,
+  useUpdateMeMutation,
+} from "../store/api/filingsApi";
+import { pushToast } from "../store/notificationsSlice";
+import { parseApiError } from "../utils/errors";
 
 const WS_LABELS = {
   connected: "Connected",
@@ -10,8 +18,86 @@ const WS_LABELS = {
 } as const;
 
 export function SettingsPage() {
+  const dispatch = useDispatch();
   const user = useSelector((state: RootState) => state.auth.user);
   const wsStatus = useSelector((state: RootState) => state.notifications.wsStatus);
+
+  const [updateMe, { isLoading: savingProfile }] = useUpdateMeMutation();
+  const [changePassword, { isLoading: savingPassword }] = useChangePasswordMutation();
+
+  const [displayName, setDisplayName] = useState(user?.name ?? "");
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayName(user?.name ?? "");
+  }, [user?.name]);
+
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = displayName.trim();
+    if (!trimmed) {
+      setProfileError("Display name cannot be blank.");
+      return;
+    }
+    setProfileError(null);
+    try {
+      await updateMe({ name: trimmed }).unwrap();
+      dispatch(
+        pushToast({
+          type: "success",
+          title: "Profile updated",
+          message: "Your display name has been updated across the portal.",
+        })
+      );
+    } catch (err) {
+      setProfileError(parseApiError(err, "Unable to update profile.").message);
+    }
+  };
+
+  const handleChangePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword) {
+      setPasswordError("Enter your current password.");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError("New password must be at least 8 characters long.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("New password and confirmation do not match.");
+      return;
+    }
+    setPasswordError(null);
+    try {
+      await changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }).unwrap();
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      dispatch(
+        pushToast({
+          type: "success",
+          title: "Password changed",
+          message: "Your password has been updated.",
+        })
+      );
+    } catch (err) {
+      const parsed = parseApiError(err, "Unable to update password.");
+      setPasswordError(
+        parsed.fieldErrors.current_password ||
+          parsed.fieldErrors.new_password ||
+          parsed.message
+      );
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -25,7 +111,7 @@ export function SettingsPage() {
         </Link>
         <h1 className="mt-1.5 text-2xl font-semibold text-ink">Account settings</h1>
         <p className="mt-1 max-w-[65ch] text-sm text-body">
-          Manage your assigned portal role, account preferences, and real-time sync channel.
+          Manage your display name, security credentials, assigned portal role, and real-time sync channel.
         </p>
       </div>
 
@@ -65,6 +151,100 @@ export function SettingsPage() {
             </div>
           </dl>
         </section>
+      )}
+
+      {user && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section aria-label="Profile details" className="surface-card p-4 sm:p-6">
+            <h2 className="flex items-center gap-2 border-b border-line pb-3.5 text-base font-semibold text-ink">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-subtle text-accent">
+                <User className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              Profile details
+            </h2>
+            <form onSubmit={handleSaveProfile} className="mt-4 space-y-4">
+              {profileError && <ErrorBanner message={profileError} />}
+              <div>
+                <label htmlFor="settings-display-name" className="block text-xs font-medium text-body">
+                  Display name
+                </label>
+                <input
+                  id="settings-display-name"
+                  type="text"
+                  maxLength={150}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="field-input mt-1"
+                />
+                <p className="mt-1 text-xs text-muted">
+                  Portal role ({user.role}) and login email are managed by your administrator.
+                </p>
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" disabled={savingProfile} className="btn-primary w-full sm:w-auto">
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{savingProfile ? "Saving..." : "Save profile"}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section aria-label="Change password" className="surface-card p-4 sm:p-6">
+            <h2 className="flex items-center gap-2 border-b border-line pb-3.5 text-base font-semibold text-ink">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-subtle text-accent">
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              Change password
+            </h2>
+            <form onSubmit={handleChangePassword} className="mt-4 space-y-3.5">
+              {passwordError && <ErrorBanner message={passwordError} />}
+              <div>
+                <label htmlFor="settings-current-pw" className="block text-xs font-medium text-body">
+                  Current password
+                </label>
+                <input
+                  id="settings-current-pw"
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="field-input mt-1"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="settings-new-pw" className="block text-xs font-medium text-body">
+                    New password
+                  </label>
+                  <input
+                    id="settings-new-pw"
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="field-input mt-1"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-confirm-pw" className="block text-xs font-medium text-body">
+                    Confirm password
+                  </label>
+                  <input
+                    id="settings-confirm-pw"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="field-input mt-1"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end pt-1">
+                <button type="submit" disabled={savingPassword} className="btn-secondary w-full sm:w-auto">
+                  <KeyRound className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <span>{savingPassword ? "Updating..." : "Update password"}</span>
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
       )}
 
       <section aria-label="Live sync connection" className="surface-card p-4 sm:p-6">

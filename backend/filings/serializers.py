@@ -3,7 +3,7 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from accounts.serializers import UserSummarySerializer
-from filings.models import AuditActivityLog, FilingCase, FilingLineItem
+from filings.models import AuditActivityLog, FilingCase, FilingComment, FilingDocument, FilingLineItem
 
 
 class FilingLineItemSerializer(serializers.ModelSerializer):
@@ -38,6 +38,39 @@ class AuditActivityLogSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class FilingDocumentSerializer(serializers.ModelSerializer):
+    uploaded_by = UserSummarySerializer(read_only=True)
+
+    class Meta:
+        model = FilingDocument
+        fields = [
+            "id",
+            "filing_case_id",
+            "line_item_id",
+            "uploaded_by",
+            "original_name",
+            "content_type",
+            "file_size",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class FilingCommentSerializer(serializers.ModelSerializer):
+    author = UserSummarySerializer(read_only=True)
+
+    class Meta:
+        model = FilingComment
+        fields = [
+            "id",
+            "filing_case_id",
+            "author",
+            "body",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
 class FilingCaseListSerializer(serializers.ModelSerializer):
     client = UserSummarySerializer(read_only=True)
     preparer = UserSummarySerializer(read_only=True)
@@ -66,6 +99,8 @@ class FilingCaseDetailSerializer(serializers.ModelSerializer):
     client = UserSummarySerializer(read_only=True)
     preparer = UserSummarySerializer(read_only=True)
     line_items = FilingLineItemSerializer(many=True, read_only=True)
+    documents = FilingDocumentSerializer(many=True, read_only=True)
+    comments = FilingCommentSerializer(many=True, read_only=True)
     audit_logs = AuditActivityLogSerializer(many=True, read_only=True)
 
     class Meta:
@@ -80,6 +115,8 @@ class FilingCaseDetailSerializer(serializers.ModelSerializer):
             "estimated_tax",
             "reviewer_notes",
             "line_items",
+            "documents",
+            "comments",
             "audit_logs",
             "updated_at",
             "created_at",
@@ -124,3 +161,12 @@ class LineItemPatchSerializer(serializers.Serializer):
 class StatusTransitionSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=FilingCase.Status.choices)
     reviewer_notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class DocumentUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    line_item_id = serializers.UUIDField(required=False, allow_null=True)
+
+
+class CommentCreateSerializer(serializers.Serializer):
+    body = serializers.CharField(max_length=2000, allow_blank=False, trim_whitespace=True)

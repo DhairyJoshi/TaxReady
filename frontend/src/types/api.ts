@@ -43,6 +43,25 @@ export interface AuditActivityLog {
   created_at: string;
 }
 
+export interface FilingDocument {
+  id: string;
+  filing_case_id: string;
+  line_item_id: string | null;
+  uploaded_by: UserSummary;
+  original_name: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+}
+
+export interface FilingComment {
+  id: string;
+  filing_case_id: string;
+  author: UserSummary;
+  body: string;
+  created_at: string;
+}
+
 export interface FilingCaseListItem {
   id: string;
   preparer: UserSummary;
@@ -68,6 +87,8 @@ export interface FilingCaseDetail {
   estimated_tax: string;
   reviewer_notes: string;
   line_items: FilingLineItem[];
+  documents?: FilingDocument[];
+  comments?: FilingComment[];
   audit_logs: AuditActivityLog[];
   updated_at: string;
   created_at: string;
@@ -96,6 +117,18 @@ export interface SendRemindersResponse {
   status: "QUEUED";
 }
 
+export interface BulkVerifyLineItemsResponse {
+  items: FilingLineItem[];
+  updated_count: number;
+  estimated_tax: string;
+}
+
+export interface ReminderTaskStatusResponse {
+  task_id: string;
+  state: string;
+  result: { dispatched_count: number } | null;
+}
+
 export interface ApiErrorBody {
   code:
     | "INVALID_STATUS_TRANSITION"
@@ -114,6 +147,8 @@ export interface WsFilingUpdatedEvent {
     | "CASE_UPDATED"
     | "LINE_ITEM_UPDATED"
     | "LINE_ITEM_VERIFIED"
+    | "DOCUMENT_UPDATED"
+    | "COMMENT_ADDED"
     | "STATUS_CHANGED"
     | "REMINDER_SENT";
   case_id: string;

@@ -3,6 +3,7 @@ import {
   BellRing,
   CheckCircle2,
   Clock,
+  Download,
   FileCheck2,
   FilePenLine,
   ListChecks,
@@ -16,11 +17,14 @@ import { useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link, useParams } from "react-router-dom";
 import { AuditTimeline } from "../components/filings/AuditTimeline";
+import { CaseCommentsPanel } from "../components/filings/CaseCommentsPanel";
+import { DocumentPanel } from "../components/filings/DocumentPanel";
 import { CategoryBadge } from "../components/ui/CategoryBadge";
 import { ErrorBanner } from "../components/ui/ErrorBanner";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import type { RootState } from "../store";
 import {
+  useBulkVerifyLineItemsMutation,
   useGetFilingByIdQuery,
   useUpdateFilingMetadataMutation,
   useUpdateFilingStatusMutation,
@@ -29,6 +33,7 @@ import {
 import { markCaseRead, pushToast } from "../store/notificationsSlice";
 import type { FilingStatus } from "../types/api";
 import { parseApiError } from "../utils/errors";
+import { downloadFilingCsv } from "../utils/export";
 import { calculateTaxBreakdown, formatCurrency } from "../utils/tax";
 
 export function CaseWorkspacePage() {
@@ -40,6 +45,7 @@ export function CaseWorkspacePage() {
   const { data: filing, isLoading, error } = useGetFilingByIdQuery(caseId, { skip: !caseId });
   const liveFeed = useSelector((state: RootState) => state.notifications.liveFeed);
   const [updateLineItem] = useUpdateLineItemMutation();
+  const [bulkVerifyItems, { isLoading: bulkVerifying }] = useBulkVerifyLineItemsMutation();
   const [updateMetadata, { isLoading: savingNotes }] = useUpdateFilingMetadataMutation();
   const [updateStatus, { isLoading: transitioning }] = useUpdateFilingStatusMutation();
 
@@ -71,6 +77,7 @@ export function CaseWorkspacePage() {
   }
 
   const breakdown = calculateTaxBreakdown(filing.line_items);
+  const unverifiedCount = filing.line_items.filter((item) => !item.is_verified).length;
   const unreadCaseNotice = liveFeed.find((item) => item.case_id === filing.id && !item.read);
 
   const handleSaveNotes = async () => {
@@ -196,6 +203,14 @@ export function CaseWorkspacePage() {
               Add note
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => downloadFilingCsv(filing)}
+            className="btn-secondary w-full sm:w-auto"
+          >
+            <Download className="h-4 w-4 text-accent" aria-hidden="true" />
+            Export CSV
+          </button>
         </div>
       </div>
 
@@ -213,7 +228,11 @@ export function CaseWorkspacePage() {
                 ? `updated stage to ${unreadCaseNotice.new_status.replaceAll("_", " ")}`
                 : unreadCaseNotice.event === "REMINDER_SENT"
                   ? "dispatched a reminder for this filing"
-                  : "updated this filing case"}
+                  : unreadCaseNotice.event === "DOCUMENT_UPDATED"
+                    ? "updated supporting documents"
+                    : unreadCaseNotice.event === "COMMENT_ADDED"
+                      ? "posted a new message"
+                      : "updated this filing case"}
               .
             </span>
           </div>
@@ -416,9 +435,37 @@ export function CaseWorkspacePage() {
                 </span>
                 <span>Filing line items</span>
               </h2>
-              <span className="rounded-full bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent">
-                {filing.line_items.filter((i) => i.is_verified).length} of {filing.line_items.length} verified
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {isPreparer && filing.status !== "FILED" && unverifiedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkVerifying}
+                    onClick={async () => {
+                      setActionError(null);
+                      try {
+                        const res = await bulkVerifyItems({ caseId: filing.id }).unwrap();
+                        dispatch(
+                          pushToast({
+                            type: "success",
+                            title: "Line items verified",
+                            message: `Verified ${res.updated_count} pending item${res.updated_count === 1 ? "" : "s"}.`,
+                          })
+                        );
+                      } catch (err) {
+                        const parsed = parseApiError(err, "Unable to bulk verify line items.");
+                        setActionError({ code: parsed.code, message: parsed.message });
+                      }
+                    }}
+                    className="btn-secondary btn-compact"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    <span>{bulkVerifying ? "Verifying..." : "Verify all pending"}</span>
+                  </button>
+                )}
+                <span className="rounded-full bg-accent-subtle px-2.5 py-1 text-xs font-medium text-accent">
+                  {filing.line_items.filter((i) => i.is_verified).length} of {filing.line_items.length} verified
+                </span>
+              </div>
             </div>
             <div className="scroll-region max-h-112 overflow-y-auto pr-0.5 sm:overflow-x-auto">
               <table className="block min-w-full text-sm sm:table sm:divide-y sm:divide-line">
@@ -502,6 +549,22 @@ export function CaseWorkspacePage() {
               </table>
             </div>
           </div>
+
+          <DocumentPanel
+            caseId={filing.id}
+            documents={filing.documents ?? []}
+            lineItems={filing.line_items}
+            canEdit={
+              filing.status !== "FILED" &&
+              (isPreparer || filing.status === "DRAFT" || filing.status === "CHANGES_REQUESTED")
+            }
+          />
+
+          <CaseCommentsPanel
+            caseId={filing.id}
+            comments={filing.comments ?? []}
+            canComment={filing.status !== "FILED"}
+          />
         </div>
 
         <aside className={`min-w-0 lg:col-span-4 ${mobileTab === "details" ? "hidden lg:block" : ""}`}>

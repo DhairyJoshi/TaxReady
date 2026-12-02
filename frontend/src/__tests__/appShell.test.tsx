@@ -1,8 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "../components/layout/AppShell";
 import { ProfilePage } from "../pages/ProfilePage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -11,6 +11,8 @@ import { setCredentials } from "../store/authSlice";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const user = {
@@ -126,5 +128,68 @@ describe("AppShell rounded avatar menu and ProfilePage", () => {
     expect(screen.getByLabelText(/Mobile search filings/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Close navigation/i }));
     expect(screen.queryByLabelText(/Mobile search filings/i)).not.toBeInTheDocument();
+  });
+
+  it("updates display name from SettingsPage and sends keepalive logout request while clearing auth synchronously", async () => {
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/auth/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ ...user, name: "Elena M. Vance, CPA" }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ revoked: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = createAppStore({ enableWs: false });
+    store.dispatch(setCredentials({ user, access: "access-123", refresh: "refresh-abc" }));
+
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={["/settings"]}>
+          <Routes>
+            <Route
+              path="/settings"
+              element={
+                <AppShell>
+                  <SettingsPage />
+                </AppShell>
+              }
+            />
+            <Route path="/login" element={<div>Login screen</div>} />
+          </Routes>
+        </MemoryRouter>
+      </Provider>
+    );
+
+    const nameInput = screen.getByRole("textbox", { name: /Display name/i });
+    fireEvent.change(nameInput, { target: { value: "Elena M. Vance, CPA" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save profile/i }));
+
+    await waitFor(() => {
+      expect(store.getState().auth.user?.name).toBe("Elena M. Vance, CPA");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /User menu/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Log out/i }));
+
+    expect(store.getState().auth.accessToken).toBeNull();
+    expect(screen.getByText("Login screen")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/auth\/logout$/),
+      expect.objectContaining({
+        method: "POST",
+        keepalive: true,
+      })
+    );
   });
 });

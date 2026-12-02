@@ -1,4 +1,6 @@
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -57,3 +59,27 @@ class LoginSerializer(serializers.Serializer):
             raise serializers.ValidationError({"non_field_errors": ["Invalid email or password."]})
         attrs["user"] = user
         return attrs
+
+
+class UpdateProfileSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150, allow_blank=False, trim_whitespace=True)
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, min_length=8)
+
+    def validate(self, attrs: dict) -> dict:
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is None or not user.check_password(attrs["current_password"]):
+            raise serializers.ValidationError({"current_password": ["Current password is incorrect."]})
+        try:
+            validate_password(attrs["new_password"], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password": list(exc.messages)}) from exc
+        return attrs
+
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(write_only=True, allow_blank=False, trim_whitespace=True)

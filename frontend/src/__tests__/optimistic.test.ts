@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "@testing-library/react";
 import { createAppStore } from "../store";
 import { logout, setCredentials, updateAccessToken } from "../store/authSlice";
 import { filingsApi } from "../store/api/filingsApi";
@@ -254,5 +255,59 @@ describe("WebSocket middleware live sync and socket lifecycle", () => {
 
     store.dispatch(logout());
     expect(secondSocket.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes access token once on WebSocket 4001 and reconnects with new token", async () => {
+    const urls: string[] = [];
+    const sockets: Array<{
+      onopen: (() => void) | null;
+      onclose: ((e: { code: number }) => void) | null;
+      close: ReturnType<typeof vi.fn>;
+      readyState: number;
+    }> = [];
+
+    class MockWs4001 {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+
+      constructor(url: string) {
+        urls.push(url);
+        sockets.push(this);
+      }
+    }
+
+    vi.stubGlobal("WebSocket", MockWs4001);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ access: "fresh-access-2" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = createAppStore({ enableWs: true });
+    store.dispatch(
+      setCredentials({
+        user: mockCase.client,
+        access: "expired-access-1",
+        refresh: "refresh-ok",
+      })
+    );
+    expect(sockets).toHaveLength(1);
+
+    sockets[0].onclose?.({ code: 4001 });
+
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(store.getState().auth.accessToken).toBe("fresh-access-2");
+    expect(urls[1]).toContain("token=fresh-access-2");
+
+    store.dispatch(logout());
   });
 });

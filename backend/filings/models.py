@@ -1,5 +1,7 @@
+import re
 import uuid
 from decimal import Decimal
+from pathlib import Path
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -113,3 +115,70 @@ class AuditActivityLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} ({self.previous_status} -> {self.new_status})"
+
+
+def filing_document_upload_path(instance: "FilingDocument", filename: str) -> str:
+    """Build a collision-free, sanitized storage path scoped by filing case UUID."""
+    safe_base = Path(filename).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", safe_base)[:120] or "document"
+    return f"filings/{instance.filing_case_id}/{uuid.uuid4()}_{cleaned}"
+
+
+class FilingDocument(models.Model):
+    """Supporting tax evidence file (PDF, image, or CSV) attached to a filing case."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    filing_case = models.ForeignKey(
+        FilingCase,
+        on_delete=models.CASCADE,
+        related_name="documents",
+    )
+    line_item = models.ForeignKey(
+        FilingLineItem,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="documents",
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="uploaded_documents",
+    )
+    file = models.FileField(upload_to=filing_document_upload_path)
+    original_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=120)
+    file_size = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "filing_documents"
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.original_name} ({self.file_size} bytes)"
+
+
+class FilingComment(models.Model):
+    """Two-way case discussion message between assigned client and preparer."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    filing_case = models.ForeignKey(
+        FilingCase,
+        on_delete=models.CASCADE,
+        related_name="comments",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="filing_comments",
+    )
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "filing_comments"
+        ordering = ["created_at"]
+
+    def __str__(self) -> str:
+        return f"Comment by {self.author_id} on {self.filing_case_id}"

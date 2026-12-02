@@ -54,6 +54,10 @@ const authSlice = createSlice({
       state.accessToken = action.payload;
       savePersistedAuth(state);
     },
+    updateUserProfile(state, action: PayloadAction<UserSummary>) {
+      state.user = action.payload;
+      savePersistedAuth(state);
+    },
     logout(state) {
       state.user = null;
       state.accessToken = null;
@@ -63,5 +67,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { setCredentials, updateAccessToken, logout } = authSlice.actions;
+export const { setCredentials, updateAccessToken, updateUserProfile, logout } = authSlice.actions;
 export default authSlice.reducer;

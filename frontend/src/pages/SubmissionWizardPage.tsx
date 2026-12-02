@@ -18,6 +18,7 @@ import {
 import { useEffect, useState, type FormEvent } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { DocumentPanel } from "../components/filings/DocumentPanel";
 import { CategoryBadge } from "../components/ui/CategoryBadge";
 import { ErrorBanner, FieldError } from "../components/ui/ErrorBanner";
 import { StatusBadge } from "../components/ui/StatusBadge";
@@ -622,6 +623,13 @@ export function SubmissionWizardPage() {
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
+
+            <DocumentPanel
+              caseId={filingCase.id}
+              documents={filingCase.documents ?? []}
+              lineItems={filingCase.line_items}
+              canEdit={isEditable}
+            />
           </div>
 
           <aside className="hero-blue-card relative h-fit min-w-0 overflow-hidden p-5 sm:p-6 lg:col-span-4">
@@ -715,9 +723,9 @@ export function SubmissionWizardPage() {
               <p className="mt-1.5 font-semibold wrap-break-word text-ink">{filingCase.title}</p>
             </div>
             <div className="rounded-card border border-line bg-canvas p-4">
-              <p className="text-xs font-medium text-muted">Tax year and line items</p>
+              <p className="text-xs font-medium text-muted">Tax year and items</p>
               <p className="mt-1.5 font-semibold text-ink">
-                {filingCase.tax_year} ({filingCase.line_items.length} items)
+                {filingCase.tax_year} ({filingCase.line_items.length} items · {(filingCase.documents ?? []).length} docs)
               </p>
             </div>
             <div className="hero-blue-card p-4">

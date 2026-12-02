@@ -1,6 +1,7 @@
 import type { Middleware } from "@reduxjs/toolkit";
 import type { WsFilingUpdatedEvent } from "../types/api";
 import { baseApi } from "./api/baseApi";
+import { refreshAccessTokenOnce } from "./api/refreshSession";
 import { logout, setCredentials, updateAccessToken, type AuthState } from "./authSlice";
 import {
   clearNotifications,
@@ -18,6 +19,7 @@ export function createWsMiddleware(enabled = true): Middleware {
   let reconnectTimer: number | null = null;
   let attempts = 0;
   let activeToken: string | null = null;
+  let lastRefreshedForToken: string | null = null;
   let intentionalClose = false;
 
   const clearTimer = () => {
@@ -60,6 +62,7 @@ export function createWsMiddleware(enabled = true): Middleware {
       ws.onopen = () => {
         if (socket !== ws) return;
         attempts = 0;
+        lastRefreshedForToken = null;
         storeApi.dispatch(setWsStatus("connected"));
       };
 
@@ -88,7 +91,11 @@ export function createWsMiddleware(enabled = true): Middleware {
                 ? `${payload.title} moved to ${payload.new_status.replaceAll("_", " ")}`
                 : payload.event === "REMINDER_SENT"
                   ? `Reminder sent for ${payload.title} by ${payload.actor_name}`
-                  : `${payload.title} updated by ${payload.actor_name}`;
+                  : payload.event === "DOCUMENT_UPDATED"
+                    ? `Supporting document updated on ${payload.title} by ${payload.actor_name}`
+                    : payload.event === "COMMENT_ADDED"
+                      ? `New message on ${payload.title} from ${payload.actor_name}`
+                      : `${payload.title} updated by ${payload.actor_name}`;
             storeApi.dispatch(
               pushToast({
                 type: "info",
@@ -106,7 +113,21 @@ export function createWsMiddleware(enabled = true): Middleware {
         if (socket !== ws) return;
         socket = null;
         storeApi.dispatch(setWsStatus("disconnected"));
-        if (intentionalClose || closeEvent.code === 4001 || !activeToken) {
+        if (intentionalClose || !activeToken) {
+          return;
+        }
+        if (closeEvent.code === 4001) {
+          const state = storeApi.getState() as { auth: AuthState };
+          const refreshToken = state.auth.refreshToken;
+          if (!refreshToken || lastRefreshedForToken === activeToken) {
+            return;
+          }
+          lastRefreshedForToken = activeToken;
+          void refreshAccessTokenOnce(refreshToken, storeApi.dispatch).then((fresh) => {
+            if (!fresh) {
+              activeToken = null;
+            }
+          });
           return;
         }
         const delayMs = Math.min(15000, 1000 * 2 ** attempts);

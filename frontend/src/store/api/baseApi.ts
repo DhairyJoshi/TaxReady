@@ -5,7 +5,8 @@ import {
   type FetchArgs,
   type FetchBaseQueryError,
 } from "@reduxjs/toolkit/query/react";
-import { logout, updateAccessToken, type AuthState } from "../authSlice";
+import { logout, type AuthState } from "../authSlice";
+import { refreshAccessTokenOnce } from "./refreshSession";
 
 const API_BASE_URL =
   (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ||
@@ -23,9 +24,6 @@ const rawBaseQuery = fetchBaseQuery({
   },
 });
 
-// Single-flight mutex prevents concurrent 401 calls from racing on /auth/refresh.
-let refreshPromise: Promise<string | null> | null = null;
-
 const baseQueryWithReauth: BaseQueryFn<
   string | FetchArgs,
   unknown,
@@ -41,32 +39,7 @@ const baseQueryWithReauth: BaseQueryFn<
       return result;
     }
 
-    if (!refreshPromise) {
-      refreshPromise = (async () => {
-        try {
-          const refreshResult = await rawBaseQuery(
-            {
-              url: "/auth/refresh",
-              method: "POST",
-              body: { refresh: refreshToken },
-            },
-            api,
-            extraOptions
-          );
-          const data = refreshResult.data as { access?: string } | undefined;
-          if (data?.access) {
-            api.dispatch(updateAccessToken(data.access));
-            return data.access;
-          }
-          api.dispatch(logout());
-          return null;
-        } finally {
-          refreshPromise = null;
-        }
-      })();
-    }
-
-    const freshToken = await refreshPromise;
+    const freshToken = await refreshAccessTokenOnce(refreshToken, api.dispatch);
     if (freshToken) {
       result = await rawBaseQuery(args, api, extraOptions);
     }

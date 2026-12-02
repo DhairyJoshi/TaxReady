@@ -24,11 +24,16 @@ import { getUserInitials } from "../../utils/user";
 import { StatusBadge } from "../ui/StatusBadge";
 import { TaxReadyLogo } from "../ui/TaxReadyLogo";
 
+const API_BASE_URL =
+  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ||
+  "http://localhost:8000";
+
 export function AppShell({ children }: { children: ReactNode }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const location = useLocation();
   const user = useSelector((state: RootState) => state.auth.user);
+  const refreshToken = useSelector((state: RootState) => state.auth.refreshToken);
   const { liveFeed, unreadCount } = useSelector((state: RootState) => state.notifications);
 
   const [bellOpen, setBellOpen] = useState(false);
@@ -467,6 +472,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                           role="menuitem"
                           onClick={() => {
                             setUserMenuOpen(false);
+                            if (refreshToken && typeof fetch === "function") {
+                              fetch(`${API_BASE_URL}/auth/logout`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ refresh: refreshToken }),
+                                keepalive: true,
+                              }).catch(() => undefined);
+                            }
                             dispatch(logout());
                             navigate("/login");
                           }}
